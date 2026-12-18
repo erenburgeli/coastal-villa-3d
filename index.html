@@ -37,6 +37,11 @@
       top:18px; right:18px; width:min(340px, calc(100vw - 36px)); padding:14px 14px 12px 14px;
       pointer-events:auto;
     }
+    .rightbarHeader{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px}
+    .rightbarHeader .sectionTitle{margin:0}
+    #hudToggle{padding:5px 10px; font-size:11px; border-radius:8px}
+    #rightbar.collapsed .rightbarHeader{margin-bottom:0}
+    #rightbar.collapsed #rightbarBody{display:none}
     .sectionTitle{font-size:10px; letter-spacing:.18em; text-transform:uppercase; color:var(--muted); margin:2px 0 10px 2px}
     .btnrow{display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px}
     button{
@@ -85,9 +90,13 @@
     #hint.show{opacity:1}
     #hint small{display:block; margin-top:6px; color:rgba(243,245,247,0.72); font-size:11px}
     @media (max-width: 900px){
-      #rightbar{top:auto; bottom:18px; right:18px; left:18px; width:auto; max-height:42vh; overflow:auto}
+      #rightbar{top:auto; bottom:12px; right:12px; left:12px; width:auto; max-height:46vh; overflow:auto; padding:10px 12px}
+      #rightbar.collapsed{left:auto; width:auto; padding:8px 10px}
       #bottombar{display:none}
-      #topbar{max-width:calc(100vw - 36px)}
+      #topbar{top:12px; left:12px; min-width:0; max-width:calc(100vw - 24px); padding:10px 12px}
+      #topbar .eyebrow{font-size:9px; margin-bottom:3px}
+      #topbar h1{font-size:17px}
+      #topbar .sub{display:none}
     }
   </style>
 </head>
@@ -101,7 +110,11 @@
   </div>
 
   <div id="rightbar" class="hud">
-    <div class="sectionTitle">Camera Presets</div>
+    <div class="rightbarHeader">
+      <div class="sectionTitle">Camera Presets</div>
+      <button id="hudToggle" type="button" aria-expanded="true">Controls</button>
+    </div>
+    <div id="rightbarBody">
     <div class="btnrow" id="presetRow">
       <button data-cam="hero" class="active">1. Exterior Hero</button>
       <button data-cam="dusk">2. Poolside Dusk</button>
@@ -132,6 +145,7 @@
     <div style="margin-top:10px; display:flex; gap:8px; align-items:center; justify-content:space-between;">
       <span class="pill"><span class="dot" id="modeDot"></span><span id="modeText">Orbit Mode</span></span>
       <span style="font-size:10px;color:var(--muted)">1 unit = 1 meter</span>
+    </div>
     </div>
   </div>
 
@@ -484,7 +498,6 @@
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.useLegacyLights = false;
     app.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -679,17 +692,22 @@
         varying vec3 vWorldPosW;
       ` + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+         vec3 wPosN = (modelMatrix * vec4(position, 1.0)).xyz;
+         objectNormal.x += cos((wPosN.x * 1.6) + uTime * 0.9) * 0.12;
+         objectNormal.z += -sin((wPosN.z * 1.9) - uTime * 1.1) * 0.1;
+         objectNormal = normalize(objectNormal);
+        `
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
          vWorldPosW = (modelMatrix * vec4(transformed, 1.0)).xyz;
          float wave1 = sin((vWorldPosW.x * 1.6) + uTime * 0.9) * 0.035;
          float wave2 = cos((vWorldPosW.z * 1.9) - uTime * 1.1) * 0.028;
          float wave3 = sin((vWorldPosW.x + vWorldPosW.z) * 0.8 + uTime * 0.7) * 0.02;
          transformed.y += wave1 + wave2 + wave3;
-         // perturb normal approx
-         objectNormal.x += cos((vWorldPosW.x * 1.6) + uTime * 0.9) * 0.12;
-         objectNormal.z += -sin((vWorldPosW.z * 1.9) - uTime * 1.1) * 0.1;
-         objectNormal = normalize(objectNormal);
         `
       );
       shader.fragmentShader = `
@@ -705,6 +723,149 @@
         `
       );
     };
+
+    // -------------------------------------------------------------
+    // HELPER BUILDERS
+    // -------------------------------------------------------------
+    const colliders = []; // AABB colliders for walkthrough: {minX,maxX,minZ,maxZ}
+    function addCollider(minX,maxX,minZ,maxZ){ colliders.push({minX,maxX,minZ,maxZ}); }
+
+    function box(w,h,d,mat){
+      const g = new THREE.BoxGeometry(w,h,d);
+      const m = new THREE.Mesh(g,mat);
+      return m;
+    }
+    function setShadow(m, cast=true, receive=true){ m.castShadow = cast; m.receiveShadow = receive; m.traverse?.((o)=>{ if(o.isMesh){ o.castShadow = cast; o.receiveShadow = receive; }}); return m; }
+
+    function addBox({w,h,d,mat,x,y,z,rx=0,ry=0,rz=0,cast=true,receive=true,collider=false, name}){
+      const m = box(w,h,d,mat);
+      m.position.set(x,y,z); m.rotation.set(rx,ry,rz);
+      setShadow(m,cast,receive);
+      if(name) m.name = name;
+      scene.add(m);
+      if(collider){
+        // axis-aligned approximation in world coords (sufficient for this orthogonal villa)
+        const hw = (Math.abs(Math.cos(ry))*w + Math.abs(Math.sin(ry))*d) / 2;
+        const hd = (Math.abs(Math.sin(ry))*w + Math.abs(Math.cos(ry))*d) / 2;
+        addCollider(x-hw, x+hw, z-hd, z+hd);
+      }
+      return m;
+    }
+
+    function makeBevelBox(w,h,d, bevel=0.06, mat){
+      // Simple bevel look using RoundedBoxGeometry-like approximation: compound mesh with chamfered edges via scaled boxes
+      // (keeps to built-in geometries; visually softened with normal smoothing by using a small bevel frame)
+      const grp = new THREE.Group();
+      const core = new THREE.Mesh(new THREE.BoxGeometry(w-bevel*2, h, d-bevel*2), mat);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(w, h-bevel*2, d-bevel*2), mat);
+      const cap2= new THREE.Mesh(new THREE.BoxGeometry(w-bevel*2, h-bevel*2, d), mat);
+      grp.add(core,cap,cap2);
+      grp.userData.isBevelBox = true;
+      return grp;
+    }
+
+    // -------------------------------------------------------------
+    // GROUND / LANDSCAPE
+    // -------------------------------------------------------------
+    // Grass/earth ground
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x9aa28d, roughness: 1.0, metalness: 0.0 });
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), groundMat);
+    ground.rotation.x = -Math.PI/2;
+    ground.position.y = -0.02;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // Subtle garden pads
+    const gardenMat = new THREE.MeshStandardMaterial({ color: 0x8f9a82, roughness: 1, metalness: 0 });
+    const garden = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), gardenMat);
+    garden.rotation.x = -Math.PI/2; garden.position.set(-10, -0.015, 10); garden.receiveShadow = true;
+    scene.add(garden);
+
+    // Driveway
+    const driveMat = new THREE.MeshStandardMaterial({ color: 0xa8a7a2, roughness: 0.95, metalness: 0.02, map: texConcreteFine.map, bumpMap: texConcreteFine.bumpMap, bumpScale:0.02, roughnessMap: texConcreteFine.roughnessMap });
+    const driveway = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 14), driveMat);
+    driveway.rotation.x = -Math.PI/2;
+    driveway.position.set(8.2, 0.005, 12.8);
+    driveway.receiveShadow = true;
+    scene.add(driveway);
+
+    // -------------------------------------------------------------
+    // VILLA DIMENSIONS (meters)
+    // -------------------------------------------------------------
+    // Main volume: 14m (W, X) x 7.2m (D, Z) x 3.2m floor-to-floor. Two stories.
+    const W = 14, D = 7.2;
+    const wallT = 0.25;
+    const slabT = 0.25;
+    const floor1Y = 0;          // ground slab top at 0.25? We'll model slab occupying y=0..0.25 so top is 0.25
+    const slabTop = 0.25;
+    const storyH = 3.2;         // clear-ish story height
+    const floor2Top = slabTop + storyH; // 3.45
+    const roof2Top = floor2Top + storyH; // 6.65 (top of upper slab/roof)
+    // We'll create slabs as boxes centered appropriately.
+
+    // -------------------------------------------------------------
+    // SLABS / TERRACES / ROOF
+    // -------------------------------------------------------------
+    // Ground floor slab (interior floor top at y=0.25)
+    addBox({w:W, h:slabT, d:D, mat:matConcrete, x:0, y:slabT/2, z:0, receive:true, cast:false});
+
+    // Interior travertine floor finish on ground floor (thin)
+    const interiorFloor = addBox({w:W-0.6, h:0.06, d:D-0.6, mat:matTravertine, x:0, y:slabTop + 0.03, z:0, receive:true, cast:false});
+    interiorFloor.name = 'interiorFloor';
+
+    // Upper floor slab (2nd floor top at floor2Top + slabT/2?) Keep simple: slab centered at floor2Top + slabT/2
+    addBox({w:W, h:slabT, d:D, mat:matConcrete, x:0, y:floor2Top + slabT/2, z:0, receive:true, cast:true});
+
+    // Upper floor interior finish
+    addBox({w:W-0.6, h:0.06, d:D-0.6, mat:matTravertine, x:0, y:floor2Top + slabT + 0.03, z:0, receive:true, cast:false});
+
+    // Roof slab (flat overhanging)
+    const roofOver = 1.2;
+    addBox({w:W + roofOver*2, h:0.28, d:D + roofOver*2, mat:matConcrete, x:0, y:roof2Top + slabT + 0.14, z:0, receive:true, cast:true});
+
+    // Cedar soffit under roof overhang
+    const soffit = addBox({w:W + roofOver*2 - 0.1, h:0.06, d:D + roofOver*2 - 0.1, mat:matCedarCeil, x:0, y:roof2Top + slabT - 0.03, z:0, receive:false, cast:false});
+
+    // Ground terrace / deck (cantilevered toward pool, -Z side)
+    const deckW = 10.5, deckD = 4.2;
+    const deck = addBox({w:deckW, h:0.28, d:deckD, mat:matConcrete, x:-0.8, y:0.14, z:-(D/2) - deckD/2 + 0.2, receive:true, cast:true});
+    // Deck top travertine
+    addBox({w:deckW-0.2, h:0.05, d:deckD-0.2, mat:matTravDeck, x:-0.8, y:0.305, z:-(D/2) - deckD/2 + 0.2, receive:true, cast:false});
+    // Cedar soffit under cantilevered deck
+    addBox({w:deckW-0.2, h:0.05, d:deckD-0.3, mat:matCedarCeil, x:-0.8, y:-0.02, z:-(D/2) - deckD/2 + 0.15, receive:false, cast:false});
+
+    // Second floor cantilevered terrace (master terrace) on +Z side
+    const mTerrW = 6.5, mTerrD = 3.2;
+    addBox({w:mTerrW, h:0.25, d:mTerrD, mat:matConcrete, x:2.2, y:floor2Top + 0.125, z:(D/2) + mTerrD/2 - 0.2, receive:true, cast:true, collider:false});
+    addBox({w:mTerrW-0.2, h:0.05, d:mTerrD-0.2, mat:matTravDeck, x:2.2, y:floor2Top + 0.275, z:(D/2) + mTerrD/2 - 0.2, receive:true, cast:false});
+    addBox({w:mTerrW-0.2, h:0.05, d:mTerrD-0.2, mat:matCedarCeil, x:2.2, y:floor2Top - 0.03, z:(D/2) + mTerrD/2 - 0.2, receive:false, cast:false});
+
+    // Glass railing for master terrace
+    function addGlassRailing(x,y,z,w,d){
+      // posts
+      const postH = 1.1;
+      const positions = [];
+      const hw=w/2, hd=d/2;
+      // front and sides (simple)
+      for(let px=-hw; px<=hw+0.001; px+=1.2){ positions.push([x+px, y+postH/2, z+hd]); }
+      for(let pz=-hd; pz<=hd+0.001; pz+=1.2){ positions.push([x-hw, y+postH/2, z+pz]); positions.push([x+hw, y+postH/2, z+pz]); }
+      positions.forEach(p=>{
+        const post = box(0.05,postH,0.05,matBlackMetal);
+        post.position.set(p[0],p[1],p[2]); post.castShadow=true; scene.add(post);
+      });
+      // glass panels (front)
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(w, 0.9, 0.02), matGlass);
+      glass.position.set(x, y+0.55, z+hd); scene.add(glass);
+      const glassL = new THREE.Mesh(new THREE.BoxGeometry(0.02,0.9,d), matGlass);
+      glassL.position.set(x-hw, y+0.55, z); scene.add(glassL);
+      const glassR = new THREE.Mesh(new THREE.BoxGeometry(0.02,0.9,d), matGlass);
+      glassR.position.set(x+hw, y+0.55, z); scene.add(glassR);
+      // top rail
+      const rail = box(w+0.06,0.04,0.06,matBlackMetal); rail.position.set(x,y+postH,z+hd); scene.add(rail);
+      const railL = box(0.06,0.04,d,matBlackMetal); railL.position.set(x-hw,y+postH,z); scene.add(railL);
+      const railR = box(0.06,0.04,d,matBlackMetal); railR.position.set(x+hw,y+postH,z); scene.add(railR);
+    }
+    addGlassRailing(2.2, floor2Top + 0.3, (D/2) + mTerrD/2 - 0.2, mTerrW-0.2, mTerrD-0.2);
 
     // -------------------------------------------------------------
     // WALLS (real thickness 0.25m) + WINDOW OPENINGS (framed)
@@ -857,149 +1018,6 @@
     addFacadeGlass(2.2, D/2 - 0.12, 3.6, wallH2 - 0.5, wallBaseY2 + 0.15);
     // terrace side guard wall
     wallSegment({cx:5.4, cy:wallBaseY2 + 0.55, cz:(D/2 + mTerrD-0.4)/2 + 0, w:0.18, h:1.1, d:(mTerrD-0.2), mat:matConcreteFine, collider:false});
-
-    // -------------------------------------------------------------
-    // HELPER BUILDERS
-    // -------------------------------------------------------------
-    const colliders = []; // AABB colliders for walkthrough: {minX,maxX,minZ,maxZ}
-    function addCollider(minX,maxX,minZ,maxZ){ colliders.push({minX,maxX,minZ,maxZ}); }
-
-    function box(w,h,d,mat){
-      const g = new THREE.BoxGeometry(w,h,d);
-      const m = new THREE.Mesh(g,mat);
-      return m;
-    }
-    function setShadow(m, cast=true, receive=true){ m.castShadow = cast; m.receiveShadow = receive; m.traverse?.((o)=>{ if(o.isMesh){ o.castShadow = cast; o.receiveShadow = receive; }}); return m; }
-
-    function addBox({w,h,d,mat,x,y,z,rx=0,ry=0,rz=0,cast=true,receive=true,collider=false, name}){
-      const m = box(w,h,d,mat);
-      m.position.set(x,y,z); m.rotation.set(rx,ry,rz);
-      setShadow(m,cast,receive);
-      if(name) m.name = name;
-      scene.add(m);
-      if(collider){
-        // axis-aligned approximation in world coords (sufficient for this orthogonal villa)
-        const hw = (Math.abs(Math.cos(ry))*w + Math.abs(Math.sin(ry))*d) / 2;
-        const hd = (Math.abs(Math.sin(ry))*w + Math.abs(Math.cos(ry))*d) / 2;
-        addCollider(x-hw, x+hw, z-hd, z+hd);
-      }
-      return m;
-    }
-
-    function makeBevelBox(w,h,d, bevel=0.06, mat){
-      // Simple bevel look using RoundedBoxGeometry-like approximation: compound mesh with chamfered edges via scaled boxes
-      // (keeps to built-in geometries; visually softened with normal smoothing by using a small bevel frame)
-      const grp = new THREE.Group();
-      const core = new THREE.Mesh(new THREE.BoxGeometry(w-bevel*2, h, d-bevel*2), mat);
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(w, h-bevel*2, d-bevel*2), mat);
-      const cap2= new THREE.Mesh(new THREE.BoxGeometry(w-bevel*2, h-bevel*2, d), mat);
-      grp.add(core,cap,cap2);
-      grp.userData.isBevelBox = true;
-      return grp;
-    }
-
-    // -------------------------------------------------------------
-    // GROUND / LANDSCAPE
-    // -------------------------------------------------------------
-    // Grass/earth ground
-    const groundMat = new THREE.MeshStandardMaterial({ color: 0x9aa28d, roughness: 1.0, metalness: 0.0 });
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), groundMat);
-    ground.rotation.x = -Math.PI/2;
-    ground.position.y = -0.02;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
-    // Subtle garden pads
-    const gardenMat = new THREE.MeshStandardMaterial({ color: 0x8f9a82, roughness: 1, metalness: 0 });
-    const garden = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), gardenMat);
-    garden.rotation.x = -Math.PI/2; garden.position.set(-10, -0.015, 10); garden.receiveShadow = true;
-    scene.add(garden);
-
-    // Driveway
-    const driveMat = new THREE.MeshStandardMaterial({ color: 0xa8a7a2, roughness: 0.95, metalness: 0.02, map: texConcreteFine.map, bumpMap: texConcreteFine.bumpMap, bumpScale:0.02, roughnessMap: texConcreteFine.roughnessMap });
-    const driveway = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 14), driveMat);
-    driveway.rotation.x = -Math.PI/2;
-    driveway.position.set(8.2, 0.005, 12.8);
-    driveway.receiveShadow = true;
-    scene.add(driveway);
-
-    // -------------------------------------------------------------
-    // VILLA DIMENSIONS (meters)
-    // -------------------------------------------------------------
-    // Main volume: 14m (W, X) x 7.2m (D, Z) x 3.2m floor-to-floor. Two stories.
-    const W = 14, D = 7.2;
-    const wallT = 0.25;
-    const slabT = 0.25;
-    const floor1Y = 0;          // ground slab top at 0.25? We'll model slab occupying y=0..0.25 so top is 0.25
-    const slabTop = 0.25;
-    const storyH = 3.2;         // clear-ish story height
-    const floor2Top = slabTop + storyH; // 3.45
-    const roof2Top = floor2Top + storyH; // 6.65 (top of upper slab/roof)
-    // We'll create slabs as boxes centered appropriately.
-
-    // -------------------------------------------------------------
-    // SLABS / TERRACES / ROOF
-    // -------------------------------------------------------------
-    // Ground floor slab (interior floor top at y=0.25)
-    addBox({w:W, h:slabT, d:D, mat:matConcrete, x:0, y:slabT/2, z:0, receive:true, cast:false});
-
-    // Interior travertine floor finish on ground floor (thin)
-    const interiorFloor = addBox({w:W-0.6, h:0.06, d:D-0.6, mat:matTravertine, x:0, y:slabTop + 0.03, z:0, receive:true, cast:false});
-    interiorFloor.name = 'interiorFloor';
-
-    // Upper floor slab (2nd floor top at floor2Top + slabT/2?) Keep simple: slab centered at floor2Top + slabT/2
-    addBox({w:W, h:slabT, d:D, mat:matConcrete, x:0, y:floor2Top + slabT/2, z:0, receive:true, cast:true});
-
-    // Upper floor interior finish
-    addBox({w:W-0.6, h:0.06, d:D-0.6, mat:matTravertine, x:0, y:floor2Top + slabT + 0.03, z:0, receive:true, cast:false});
-
-    // Roof slab (flat overhanging)
-    const roofOver = 1.2;
-    addBox({w:W + roofOver*2, h:0.28, d:D + roofOver*2, mat:matConcrete, x:0, y:roof2Top + slabT + 0.14, z:0, receive:true, cast:true});
-
-    // Cedar soffit under roof overhang
-    const soffit = addBox({w:W + roofOver*2 - 0.1, h:0.06, d:D + roofOver*2 - 0.1, mat:matCedarCeil, x:0, y:roof2Top + slabT - 0.03, z:0, receive:false, cast:false});
-
-    // Ground terrace / deck (cantilevered toward pool, -Z side)
-    const deckW = 10.5, deckD = 4.2;
-    const deck = addBox({w:deckW, h:0.28, d:deckD, mat:matConcrete, x:-0.8, y:0.14, z:-(D/2) - deckD/2 + 0.2, receive:true, cast:true});
-    // Deck top travertine
-    addBox({w:deckW-0.2, h:0.05, d:deckD-0.2, mat:matTravDeck, x:-0.8, y:0.305, z:-(D/2) - deckD/2 + 0.2, receive:true, cast:false});
-    // Cedar soffit under cantilevered deck
-    addBox({w:deckW-0.2, h:0.05, d:deckD-0.3, mat:matCedarCeil, x:-0.8, y:-0.02, z:-(D/2) - deckD/2 + 0.15, receive:false, cast:false});
-
-    // Second floor cantilevered terrace (master terrace) on +Z side
-    const mTerrW = 6.5, mTerrD = 3.2;
-    addBox({w:mTerrW, h:0.25, d:mTerrD, mat:matConcrete, x:2.2, y:floor2Top + 0.125, z:(D/2) + mTerrD/2 - 0.2, receive:true, cast:true, collider:false});
-    addBox({w:mTerrW-0.2, h:0.05, d:mTerrD-0.2, mat:matTravDeck, x:2.2, y:floor2Top + 0.275, z:(D/2) + mTerrD/2 - 0.2, receive:true, cast:false});
-    addBox({w:mTerrW-0.2, h:0.05, d:mTerrD-0.2, mat:matCedarCeil, x:2.2, y:floor2Top - 0.03, z:(D/2) + mTerrD/2 - 0.2, receive:false, cast:false});
-
-    // Glass railing for master terrace
-    function addGlassRailing(x,y,z,w,d){
-      // posts
-      const postH = 1.1;
-      const positions = [];
-      const hw=w/2, hd=d/2;
-      // front and sides (simple)
-      for(let px=-hw; px<=hw+0.001; px+=1.2){ positions.push([x+px, y+postH/2, z+hd]); }
-      for(let pz=-hd; pz<=hd+0.001; pz+=1.2){ positions.push([x-hw, y+postH/2, z+pz]); positions.push([x+hw, y+postH/2, z+pz]); }
-      positions.forEach(p=>{
-        const post = box(0.05,postH,0.05,matBlackMetal);
-        post.position.set(p[0],p[1],p[2]); post.castShadow=true; scene.add(post);
-      });
-      // glass panels (front)
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(w, 0.9, 0.02), matGlass);
-      glass.position.set(x, y+0.55, z+hd); scene.add(glass);
-      const glassL = new THREE.Mesh(new THREE.BoxGeometry(0.02,0.9,d), matGlass);
-      glassL.position.set(x-hw, y+0.55, z); scene.add(glassL);
-      const glassR = new THREE.Mesh(new THREE.BoxGeometry(0.02,0.9,d), matGlass);
-      glassR.position.set(x+hw, y+0.55, z); scene.add(glassR);
-      // top rail
-      const rail = box(w+0.06,0.04,0.06,matBlackMetal); rail.position.set(x,y+postH,z+hd); scene.add(rail);
-      const railL = box(0.06,0.04,d,matBlackMetal); railL.position.set(x-hw,y+postH,z); scene.add(railL);
-      const railR = box(0.06,0.04,d,matBlackMetal); railR.position.set(x+hw,y+postH,z); scene.add(railR);
-    }
-    addGlassRailing(2.2, floor2Top + 0.3, (D/2) + mTerrD/2 - 0.2, mTerrW-0.2, mTerrD-0.2);
 
     // -------------------------------------------------------------
     // INFINITY POOL (minimalist) - exact contact with deck
@@ -1645,6 +1663,18 @@
       matWater.attenuationColor.setHex(nightFactor > 0.5 ? 0x1f8fa8 : 0x43b6c9);
     }
 
+    // Warm interior ceiling glow panels (visible at night)
+    function addCeilingGlow(x,y,z,w,d){
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(w,d), new THREE.MeshStandardMaterial({color:0xffe6c7, emissive:0xffc989, emissiveIntensity:0.0, roughness:0.6, metalness:0.0, side:THREE.DoubleSide}));
+      p.rotation.x = Math.PI/2;
+      p.position.set(x,y,z);
+      p.userData.isGlow = true;
+      scene.add(p);
+      interiorLights.push(p);
+    }
+    addCeilingGlow(-1.2, slabTop + wallH1 - 0.04, -0.2, 2.2, 1.0);
+    addCeilingGlow(2.4, slabTop + wallH1 - 0.04, 0.8, 2.0, 1.0);
+
     // initialize base intensities for interior point lights
     interiorLights.forEach(obj=>{ if(obj.isLight && obj.color.getHex() !== 0x00d4ff){ obj.userData.baseIntensity = obj.intensity; }});
 
@@ -1853,7 +1883,23 @@
     // -------------------------------------------------------------
     const presetRow = document.getElementById('presetRow');
     const wireBtn = document.getElementById('wireBtn');
+    const rightbar = document.getElementById('rightbar');
+    const hudToggle = document.getElementById('hudToggle');
     let wireframeOn = false;
+
+    function setHudCollapsed(collapsed){
+      rightbar.classList.toggle('collapsed', collapsed);
+      hudToggle.setAttribute('aria-expanded', String(!collapsed));
+      hudToggle.textContent = collapsed ? 'Controls' : 'Hide';
+    }
+    hudToggle.addEventListener('click', ()=>{
+      setHudCollapsed(!rightbar.classList.contains('collapsed'));
+    });
+    if(window.innerWidth <= 900){
+      setHudCollapsed(true);
+    } else {
+      setHudCollapsed(false);
+    }
 
     function setPresetActive(name){
       presetRow.querySelectorAll('button[data-cam]').forEach(btn=>{
@@ -1940,19 +1986,6 @@
     animateCameraTo('hero', 0.01);
     setPresetActive('hero');
     setTimeOfDay(Number(timeSlider.value));
-
-
-    // Warm interior ceiling glow panels (visible at night)
-    function addCeilingGlow(x,y,z,w,d){
-      const p = new THREE.Mesh(new THREE.PlaneGeometry(w,d), new THREE.MeshStandardMaterial({color:0xffe6c7, emissive:0xffc989, emissiveIntensity:0.0, roughness:0.6, metalness:0.0, side:THREE.DoubleSide}));
-      p.rotation.x = Math.PI/2;
-      p.position.set(x,y,z);
-      p.userData.isGlow = true;
-      scene.add(p);
-      interiorLights.push(p);
-    }
-    addCeilingGlow(-1.2, slabTop + wallH1 - 0.04, -0.2, 2.2, 1.0);
-    addCeilingGlow(2.4, slabTop + wallH1 - 0.04, 0.8, 2.0, 1.0);
 
     // Hook glow panels into time-of-day by extending setTimeOfDay behavior
     const _setTimeOfDay = setTimeOfDay;
